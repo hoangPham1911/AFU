@@ -7,7 +7,7 @@
 | Hạng mục | Kết quả |
 | --- | --- |
 | PostgreSQL 17.12 | Tạo và đăng nhập được vào `ai_van_hanh` bằng user `admin` tại `127.0.0.1:55432`. Backend áp migration và ghi/đọc hội thoại. |
-| Rust và JavaScript | `cargo fmt --check`, `cargo test` (20 test đạt), `cargo clippy --all-targets`, build Rust và kiểm tra cú pháp JS đạt. |
+| Rust và JavaScript | `cargo fmt --check`, `cargo test` (21 test đạt), `cargo clippy --all-targets`, build Rust và kiểm tra cú pháp JS đạt. |
 | Giao diện | Edge chạy trên kích thước desktop và điện thoại. Đã thử đăng nhập, quét tệp, hỏi `ELT-0005`, thấy căn cứ, báo sai, sửa và duyệt câu trả lời. |
 | Phân quyền | Người vận hành bị chặn quét và xem phiếu duyệt. Tài khoản phạm vi khác bị chặn khi mở hội thoại hoặc nguồn tài liệu. |
 | Chỉ mục SQL | Đã thử Markdown, TXT và PDF có lớp chữ qua Poppler. Ca PDF trả đúng trang 1 và link tải bản gốc. Bản tệp thay thế có ID mới. Khôi phục nội dung cũ dùng lại bản cũ. Tệp lỗi giữ phiên bản hợp lệ. |
@@ -16,6 +16,7 @@
 | Tải thư mục | Edge tải ba tệp trong cây nhiều cấp, báo riêng tệp rỗng, giữ hai tệp trùng tên trong hai nhánh khác nhau, quét một lượt và tải lại đúng nội dung. Yêu cầu ghi đè trong cùng lượt trả lỗi 409. |
 | Hội thoại và token | FCC giả lập nhận lịch sử đúng thứ tự. Hai lượt trả `12/5` và `32/9` token. Báo lỗi `429` giữ nguyên lịch sử. Sau khi khởi động lại app, lịch sử và số token vẫn đọc được. |
 | Router FCC | Ca giả lập `429` ở model chính chuyển sang model dự phòng. Câu hỏi dạng so sánh dùng model mạnh đã cấu hình. |
+| FCC thật (08/12/2026) | FCC chạy ở `127.0.0.1:8082`, `/v1/models` liệt kê Claude Fable/Opus/Sonnet/Haiku. Mọi model trả `503 NVIDIA_NIM_API_KEY is not set`, tức FCC chưa có khóa nhà cung cấp. App thử đủ model hai tầng rồi trả bản tóm tắt tài liệu tại chỗ; câu không có tài liệu nhận thông báo rõ, HTTP 200. Chưa xác nhận được token thật. |
 | Qdrant | Qdrant 1.20.3 thật, kết hợp với embedding giả lập có 3 chiều. Đã ghi điểm vào collection, tìm được nguồn bằng vector và cập nhật lặp lại không chèn trùng. Sau khi tắt Qdrant, PostgreSQL vẫn tìm đúng tài liệu với câu tiếng Việt không dấu. |
 | OCR và giọng nói | Adapter đã chạy với dịch vụ giả lập. Upload ảnh hợp lệ được lập chỉ mục và trả trang nguồn. Kết quả OCR độ tin cậy thấp bị chặn. Trên UI có thể chỉnh bản chép trước khi gửi, và số token từ lượt gửi tiếp theo xuất hiện đúng. |
 | Sao lưu | `pg_dump` và `pg_restore` khôi phục thành công sang database thử riêng. Đã đọc được hội thoại và hồ sơ phiên bản tệp sau khôi phục. Worker lập chỉ mục chạy một lượt thành công. |

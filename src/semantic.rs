@@ -16,6 +16,7 @@ pub(crate) struct Semantic {
     embeddings: Url,
     qdrant: Url,
     token: Option<String>,
+    embeddings_token: Option<String>,
     model: String,
     dimensions: usize,
     profile: String,
@@ -70,7 +71,7 @@ impl Semantic {
         let Some(embedding_url) = env::var("APP_EMBEDDINGS_URL").ok() else {
             return Ok(None);
         };
-        let embeddings = loopback(&embedding_url)?;
+        let embeddings = embeddings_url(&embedding_url)?;
         let model = env::var("APP_EMBEDDINGS_MODEL")?;
         let dimensions: usize = env::var("APP_EMBEDDINGS_DIM")?.parse()?;
         if model.trim().is_empty() || !(1..=8192).contains(&dimensions) {
@@ -87,13 +88,16 @@ impl Semantic {
         let hash = format!("{:x}", Sha256::digest(format!("v1:{model}:{dimensions}")));
         Ok(Some(Self {
             client: reqwest::Client::builder()
-                .timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
                 .build()?,
             embeddings,
             qdrant,
             token: env::var("APP_QDRANT_TOKEN").ok(),
+            embeddings_token: env::var("APP_EMBEDDINGS_TOKEN")
+                .ok()
+                .filter(|token| !token.trim().is_empty()),
             model,
             dimensions,
             profile: format!("operations_{}", &hash[..20]),
@@ -102,9 +106,11 @@ impl Semantic {
     }
 
     async fn embed(&self, input: &[&str]) -> Result<Vec<Vec<f32>>, ApiError> {
-        let mut rows: EmbeddingResult = self
-            .client
-            .post(self.embeddings.clone())
+        let mut request = self.client.post(self.embeddings.clone());
+        if let Some(token) = &self.embeddings_token {
+            request = request.bearer_auth(token);
+        }
+        let mut rows: EmbeddingResult = request
             .json(&json!({"model":self.model,"input":input}))
             .send()
             .await
@@ -346,6 +352,29 @@ pub(crate) async fn refresh(
     })))
 }
 
+/// Embeddings may come from a local service, or from a cloud API over HTTPS
+/// when both `APP_ALLOW_CLOUD=1` and `APP_CLOUD_EMBEDDINGS=1` are set (document
+/// chunks then leave this machine). Qdrant always stays local.
+fn embeddings_url(raw: &str) -> Result<Url, Box<dyn std::error::Error>> {
+    let cloud = matches!(env::var("APP_ALLOW_CLOUD").as_deref(), Ok("1"))
+        && matches!(env::var("APP_CLOUD_EMBEDDINGS").as_deref(), Ok("1"));
+    cloud_or_loopback(raw, cloud)
+}
+
+fn cloud_or_loopback(raw: &str, cloud: bool) -> Result<Url, Box<dyn std::error::Error>> {
+    let url = Url::parse(raw)?;
+    if cloud
+        && url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+    {
+        return Ok(url);
+    }
+    loopback(raw)
+}
+
 pub(crate) fn loopback(raw: &str) -> Result<Url, Box<dyn std::error::Error>> {
     let url = Url::parse(raw)?;
     if url.scheme() != "http"
@@ -365,4 +394,18 @@ fn unavailable(_: reqwest::Error) -> ApiError {
         StatusCode::BAD_GATEWAY,
         "Dịch vụ embedding hoặc Qdrant chưa sẵn sàng",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cloud_or_loopback;
+
+    #[test]
+    fn cloud_embeddings_need_opt_in_and_https() {
+        let cloud = "https://api.openai.com/v1/embeddings";
+        assert!(cloud_or_loopback(cloud, false).is_err());
+        assert!(cloud_or_loopback(cloud, true).is_ok());
+        assert!(cloud_or_loopback("http://api.example.com/v1/embeddings", true).is_err());
+        assert!(cloud_or_loopback("http://127.0.0.1:8081/v1/embeddings", false).is_ok());
+    }
 }

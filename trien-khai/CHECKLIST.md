@@ -13,7 +13,8 @@
 - [x] Mỗi câu trả lời lưu tầng, model và lý do chọn. Giao diện hiện “AI mạnh/AI nhẹ · model”, rê chuột xem lý do.
 - [x] AI viết câu trả lời từ đoạn tài liệu tìm được (`APP_CLOUD_DOCUMENT_CONTEXT=1`) và dẫn nguồn `[n]`.
 - [x] Kiểm chứng câu trả lời AI: dẫn nguồn không tồn tại hoặc số liệu không có trong căn cứ thì chuyển **chờ duyệt** và tạo phiếu cho chuyên gia.
-- [ ] Đặt tên model thật trong `.env` và xác nhận với FCC thật (cần FCC đang chạy và đã đăng nhập các nhà cung cấp).
+- [x] Khi FCC lỗi (503, chưa cấu hình nhà cung cấp): câu có tài liệu vẫn trả bản tóm tắt tại chỗ, câu không có tài liệu trả thông báo rõ thay vì lỗi. Đã thử với FCC thật ngày 08/12/2026.
+- [ ] Xác nhận câu trả lời từ FCC thật — FCC đang chạy nhưng mọi model báo `NVIDIA_NIM_API_KEY is not set`; cần thêm khóa nhà cung cấp trong Admin UI của FCC.
 
 ## Kiểm tra lát cắt chat qua FCC
 
@@ -44,7 +45,8 @@
 
 - [x] Hồ sơ embedding (model, số chiều, khoảng cách, cỡ đoạn) lưu trong `vector_profiles`; đổi model tạo collection mới. Đồng bộ nhiều batch một lượt, xóa điểm của bản bị thu hồi/thay thế khỏi Qdrant. T18–T19
 - [x] Hợp nhất mã lỗi, từ khóa và vector; câu hỏi chung chỉ dùng vector đạt ngưỡng `APP_SEMANTIC_MIN_SCORE`. T20
-- [ ] Đo chất lượng vector với embedding thật và bộ câu hỏi thật — **chờ hạ tầng** (dịch vụ embedding local). T20
+- [x] Embedding (chuyển văn bản thành vector) lấy được từ dịch vụ local **hoặc API cloud** (`APP_CLOUD_EMBEDDINGS=1`, `APP_EMBEDDINGS_TOKEN`). Không cần GPU. T20
+- [ ] Đo chất lượng vector với embedding thật và bộ câu hỏi thật — cần khóa API embedding và Qdrant chạy local (Docker). T20
 - [x] Chuyển model khi chạm quota hoặc quá thời gian, trong trần token ngày. T21
 - [x] Công cụ báo cáo `/v1/tools/report` (và MCP `catalog_report`): lọc theo dòng máy, luôn trong phạm vi tài khoản, trả đơn vị, thời điểm và tổng. T22
 - [x] Trang trạng thái vận hành cho quản trị: tài liệu, lần quét, độ trễ vector, model và token theo tầng, số lần chuyển dự phòng, phiếu chờ. Worker quét định kỳ. T23
@@ -63,6 +65,6 @@
 - [x] Xuất mẫu đã duyệt có quyền huấn luyện; email, đường dẫn và dãy số dài được thay bằng nhãn, mỗi mẫu ghi trạng thái khử định danh. T29
 - [x] Tập dữ liệu có phiên bản, manifest SHA-256 và chia tập theo nhóm mã sự cố. T30
 - [x] `ops-train-router` so router học được với router luật trên tập giữ riêng: độ chính xác, tỷ lệ chọn sai công cụ, ma trận nhầm lẫn và khuyến nghị dùng hay không. T31
-- [ ] Fine-tune model trả lời nhỏ — **chờ máy có GPU**. Khi có, phục vụ qua endpoint OpenAI-compatible và gắn vào tầng nhẹ bằng `FCC_LIGHT_URL`. T32
+- [ ] *(Tùy chọn)* Fine-tune model nhỏ tự host — cần GPU. Không bắt buộc: tầng nhẹ đã dùng model cloud rẻ (ví dụ Haiku). Chỉ làm khi muốn chạy hoàn toàn nội bộ hoặc giảm chi phí. T32
 - [x] `ops-eval` chạy bộ câu hỏi qua backend thật: trạng thái, nguồn, tầng model, nội dung, độ trễ p50/p95. Bộ mẫu `tests/eval/demo.jsonl` đạt 7/7. T33
 - [ ] Chạy thử giới hạn phiên bản model mới và diễn tập quay lui — cần model thật để so sánh. Quay lui hiện tại: đổi lại danh sách model trong `.env` hoặc bỏ `APP_ROUTER_MODEL_PATH`, rồi khởi động lại. T34

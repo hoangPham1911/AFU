@@ -68,6 +68,25 @@ struct Reply {
 }
 
 impl Reply {
+    fn no_match(notice: Option<&str>) -> Self {
+        let hint = "Chưa tìm thấy mã lỗi hoặc tài liệu phù hợp. Hãy dùng từ khóa có trong tên tệp hoặc nội dung tài liệu. Sau khi tải tệp lên, cần quét thư mục để lập chỉ mục trước khi tra cứu.";
+        Reply {
+            answer: match notice {
+                Some(notice) => format!("{notice} {hint}"),
+                None => hint.into(),
+            },
+            model: None,
+            evidence: json!([]),
+            status: "needs_clarification",
+            origin: "local",
+            review: None,
+            input_tokens: Some(0),
+            output_tokens: Some(0),
+            route: None,
+            route_reason: None,
+        }
+    }
+
     fn local(draft: operations::Draft) -> Self {
         Self {
             answer: draft.text,
@@ -359,23 +378,19 @@ async fn send_message(
         }
         (Some(draft), _) => Reply::local(draft),
         (None, Some(fcc)) => {
-            let done = fcc
+            match fcc
                 .complete(cloud_history(), content, None, strong_allowed)
-                .await?;
-            Reply::cloud(done, json!([]))
+                .await
+            {
+                Ok(done) => Reply::cloud(done, json!([])),
+                Err(error) if error.0 == StatusCode::TOO_MANY_REQUESTS => return Err(error),
+                // The AI service is down or misconfigured: still answer, and say so.
+                Err(_) => Reply::no_match(Some(
+                    "Dịch vụ AI (FCC) đang không phản hồi hoặc chưa cấu hình nhà cung cấp model, nên chưa trả lời được câu này.",
+                )),
+            }
         }
-        (None, None) => Reply {
-            answer: "Chưa tìm thấy mã lỗi hoặc tài liệu phù hợp. Hãy dùng từ khóa có trong tên tệp hoặc nội dung tài liệu. Sau khi tải tệp lên, cần quét thư mục để lập chỉ mục trước khi tra cứu.".into(),
-            model: None,
-            evidence: json!([]),
-            status: "needs_clarification",
-            origin: "local",
-            review: None,
-            input_tokens: Some(0),
-            output_tokens: Some(0),
-            route: None,
-            route_reason: None,
-        },
+        (None, None) => Reply::no_match(None),
     };
     let mut tx = app.db.begin().await.map_err(database_error)?;
     let turn: Turn = sqlx::query_as(
