@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Operations Desk</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <section id="login" class="login">
+    <form id="login-form" class="login-card">
+      <div class="mark" aria-hidden="true">⌁</div>
+      <h1>Operations Desk</h1>
+      <p>Đăng nhập để tra cứu mã lỗi, tài liệu và phiếu duyệt.</p>
+      <label for="token">Mã truy cập</label>
+      <input id="token" type="password" autocomplete="current-password" required>
+      <button class="primary">Vào không gian làm việc</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </section>
+  <div id="shell" class="shell" hidden>
+    <aside class="sidebar">
+      <div class="brand"><div class="mark" aria-hidden="true">⌁</div><strong>Operations Desk<span>Trợ lý nội bộ</span></strong></div>
+      <nav id="navigation" aria-label="Không gian làm việc">
+        <button type="button" class="nav-button active" data-view="chat" aria-current="page"><span aria-hidden="true">◉</span> Tra cứu</button>
+        <button type="button" class="nav-button" data-view="documents"><span aria-hidden="true">▤</span> Tài liệu</button>
+        <button type="button" class="nav-button" data-view="reviews" id="review-nav" hidden><span aria-hidden="true">✓</span> Phiếu duyệt</button>
+      </nav>
+      <button type="button" id="new-chat" class="new-chat"><span aria-hidden="true">＋</span> Cuộc trò chuyện mới</button>
+      <div class="history-heading">Gần đây</div>
+      <div id="history" class="history"></div>
+      <div class="profile">
+        <div class="avatar" id="avatar" aria-hidden="true">V</div>
+        <div class="identity"><strong id="actor-name"></strong><span id="actor-scope"></span></div>
+        <button type="button" class="logout" id="logout" aria-label="Đăng xuất" title="Đăng xuất">↗</button>
+      </div>
+    </aside>
+    <main class="workspace">
+      <header class="topbar">
+        <div>
+          <div class="breadcrumb">Không gian làm việc <span aria-hidden="true">/</span> <span id="breadcrumb">Tra cứu</span></div>
+          <h1 id="view-title">Tra cứu vận hành</h1>
+        </div>
+        <span class="connection"><i aria-hidden="true"></i> Đã kết nối</span>
+      </header>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <section id="view-chat" class="view chat-view" aria-label="Tra cứu">
+        <div class="chat-panel">
+          <div id="welcome" class="welcome">
+            <div class="welcome-mark" aria-hidden="true">⌁</div>
+            <h2>Bạn muốn tra cứu gì?</h2>
+            <p>Nhập mã lỗi, dòng máy hoặc tên quy trình để tìm thông tin kèm nguồn.</p>
+            <div class="suggestions">
+              <button type="button" data-question="ELT-0005 trên máy A là gì, có hướng dẫn sửa không?"><span aria-hidden="true">⌕</span><strong>Tra mã lỗi</strong><small>ELT-0005 · Máy A</small></button>
+              <button type="button" data-question="Tìm tài liệu hướng dẫn cho máy B"><span aria-hidden="true">▤</span><strong>Tìm hướng dẫn</strong><small>Tài liệu · Máy B</small></button>
+            </div>
+          </div>
+          <div id="messages" class="messages" aria-live="polite"></div>
+          <form id="chat-form" class="composer">
+            <label for="question" class="sr-only">Câu hỏi</label>
+            <textarea rows="2" id="question" placeholder="Nhập câu hỏi về vận hành…" required></textarea>
+            <div class="composer-actions"><span>Enter để gửi · Shift + Enter để xuống dòng</span><div class="record-actions"><input type="file" id="audio-file" accept=".wav,.mp3,.flac,.ogg,.m4a,.webm" hidden><button type="button" id="audio" class="secondary" hidden>Thêm âm thanh</button><button class="primary" id="send">Gửi câu hỏi <span aria-hidden="true">↑</span></button></div></div>
+          </form>
+        </div>
+        <aside class="summary">
+          <h2>Trong không gian này</h2>
+          <dl>
+            <div><dt>Tài liệu đang dùng</dt><dd id="document-count">—</dd></div>
+            <div><dt>Bản ghi danh mục lỗi</dt><dd id="catalog-count">—</dd></div>
+            <div><dt>Phiếu chờ duyệt</dt><dd id="pending-count">—</dd></div>
+          </dl>
+          <button type="button" class="text-button" data-open="documents">Xem kho tài liệu <span aria-hidden="true">↗</span></button>
+        </aside>
+      </section>
+      <section id="view-documents" class="view list-view" aria-label="Tài liệu" hidden>
+        <div class="section-heading"><div><h2>Kho tài liệu</h2><p>Tìm tệp theo tên hoặc tra nội dung từ các định dạng đã hỗ trợ.</p></div>
+          <div class="record-actions">
+            <input type="file" id="upload-file" multiple hidden>
+            <input type="file" id="upload-directory" webkitdirectory multiple hidden>
+            <button type="button" id="upload" class="secondary" hidden>Thêm tệp</button>
+            <button type="button" id="upload-folder" class="secondary" hidden>Thêm thư mục</button>
+            <button type="button" id="ops-status" class="secondary" hidden>Trạng thái vận hành</button>
+            <button type="button" id="semantic" class="secondary" hidden>Cập nhật vector</button>
+            <button type="button" id="scan" class="primary" hidden>Quét thư mục</button>
+          </div>
+        </div>
+        <label for="filter-docs" class="sr-only">Tìm tên tệp</label>
+        <input id="filter-docs" class="filter-docs" type="search" placeholder="Tìm tên tệp…">
+        <p id="scan-result" class="scan-result" role="status" hidden></p>
+        <p id="status-result" class="scan-result" role="status" hidden></p>
+        <ul id="document-list" class="records"></ul>
+      </section>
+      <section id="view-reviews" class="view list-view" aria-label="Phiếu duyệt" hidden>
+        <div class="section-heading"><div><h2>Phiếu cần xem xét</h2><p>Đối chiếu nguồn và sửa đáp án trước khi duyệt.</p></div><div class="record-actions"><button type="button" id="export-data" class="secondary" hidden>Tạo bộ dữ liệu</button><button type="button" id="refresh-reviews" class="secondary">Làm mới</button></div></div>
+        <div id="dataset-files" class="record-actions" hidden></div>
+        <ul id="review-list" class="records"></ul>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

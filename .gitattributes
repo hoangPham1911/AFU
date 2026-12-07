@@ -1,0 +1,13 @@
+# Office files, PDFs and images are binary: never convert line endings.
+*.pdf binary
+*.xlsx binary
+*.xlsm binary
+*.docx binary
+*.pptx binary
+*.odt binary
+*.ods binary
+*.odp binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.zip binary

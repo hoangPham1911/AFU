@@ -1,0 +1,7 @@
+{"question": "ELT-0005 là gì?", "expect_status": "needs_clarification"}
+{"question": "ELT-0005 trên máy B là gì?", "expect_status": "answered", "expect_text": "mô-đun B"}
+{"question": "Hướng dẫn sửa ELT-0005 máy B", "expect_status": "answered", "expect_source": "may-b"}
+{"question": "tra cứu báo cáo doanh thu", "expect_status": "answered", "expect_source": "Doanh"}
+{"question": "hóa đơn PX-2026-000005", "expect_status": "answered", "expect_source": "000005"}
+{"question": "Thống kê mã lỗi cho máy B", "expect_status": "answered", "expect_text": "1 bản ghi"}
+{"question": "xin chào bạn", "expect_status": "needs_clarification"}
