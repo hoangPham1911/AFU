@@ -3,14 +3,24 @@
 //! the expected model tier and stayed within the latency limit (T33).
 //!
 //! Usage: ops-eval <cases.jsonl> [report.json]
+//!        ops-eval --retrieval <questions.jsonl> [report.json]
 //! Env: APP_EVAL_TOKEN (account token), APP_PORT (default 3000),
 //!      APP_EVAL_MAX_MS (latency limit per answer, default 30000).
 //! Each line: {"question": "...", "expect_status": "answered",
 //!             "expect_source": "part of a file name", "expect_route": "strong",
 //!             "expect_text": "phrase in the answer"} — all expect_* optional.
+//!
+//! `--retrieval` measures document search alone (hit@1/3/5 and MRR) for the
+//! `lexical`, `semantic`, `vectors` and `hybrid` modes of `/v1/tools/documents`. Each line:
+//! {"id": "ct01", "kind": "doc", "question": "...", "source": "folder/file.docx",
+//!  "expect": ["phrase without accents"]}. An excerpt is correct when its path
+//! ends with `source` and it contains one of the `expect` phrases (compared
+//! without accents). Lines with another `kind` are skipped.
+//! Env: APP_EVAL_MODES (default `lexical,semantic,vectors,hybrid`).
 
 use std::{env, fs, time::Instant};
 
+use ai_van_hanh::classifier::normalize;
 use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -25,9 +35,133 @@ struct Case {
     expect_text: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct RetrievalCase {
+    id: String,
+    #[serde(default = "document_kind")]
+    kind: String,
+    question: String,
+    source: String,
+    #[serde(default)]
+    expect: Vec<String>,
+}
+
+fn document_kind() -> String {
+    "doc".into()
+}
+
+const DEPTH: usize = 5;
+
+/// Rank (1-based) of the first correct excerpt within the first `DEPTH`.
+fn rank_of(case: &RetrievalCase, hits: &[Value]) -> Option<usize> {
+    let expect: Vec<String> = case.expect.iter().map(|e| normalize(e)).collect();
+    let source = case.source.replace('\\', "/").to_lowercase();
+    hits.iter()
+        .take(DEPTH)
+        .position(|hit| {
+            let path = hit["path"]
+                .as_str()
+                .unwrap_or_default()
+                .replace('\\', "/")
+                .to_lowercase();
+            let content = normalize(hit["content"].as_str().unwrap_or_default());
+            path.ends_with(&source)
+                && (expect.is_empty() || expect.iter().any(|phrase| content.contains(phrase)))
+        })
+        .map(|index| index + 1)
+}
+
+/// hit@1/3/5 and MRR of a list of ranks.
+fn score(ranks: &[Option<usize>]) -> Value {
+    let total = ranks.len().max(1) as f64;
+    let hit = |k: usize| ranks.iter().filter(|r| r.is_some_and(|r| r <= k)).count() as f64 / total;
+    let mrr = ranks
+        .iter()
+        .map(|r| r.map_or(0.0, |r| 1.0 / r as f64))
+        .sum::<f64>()
+        / total;
+    let round = |x: f64| (x * 1000.0).round() / 1000.0;
+    json!({"hit@1": round(hit(1)), "hit@3": round(hit(3)), "hit@5": round(hit(5)), "mrr": round(mrr)})
+}
+
+async fn retrieval(
+    path: &str,
+    report_path: Option<&String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cases: Vec<RetrievalCase> = fs::read_to_string(path)?
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<RetrievalCase>, _>>()?
+        .into_iter()
+        .filter(|case| case.kind == "doc")
+        .collect();
+    if cases.is_empty() {
+        return Err("The evaluation set has no document questions".into());
+    }
+    let token = env::var("APP_EVAL_TOKEN")?;
+    let port: u16 = env::var("APP_PORT")
+        .unwrap_or_else(|_| "3000".into())
+        .parse()?;
+    let modes =
+        env::var("APP_EVAL_MODES").unwrap_or_else(|_| "lexical,semantic,vectors,hybrid".into());
+    let url = Url::parse(&format!("http://127.0.0.1:{port}/v1/tools/documents"))?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let mut summary = serde_json::Map::new();
+    let mut details = serde_json::Map::new();
+    for mode in modes.split(',').map(str::trim).filter(|m| !m.is_empty()) {
+        let mut ranks = Vec::new();
+        let mut misses = Vec::new();
+        let mut latencies = Vec::new();
+        for case in &cases {
+            let started = Instant::now();
+            let hits: Vec<Value> = client
+                .post(url.clone())
+                .bearer_auth(&token)
+                .json(&json!({"query": case.question, "mode": mode, "limit": DEPTH}))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            latencies.push(started.elapsed().as_millis());
+            let rank = rank_of(case, &hits);
+            if rank != Some(1) {
+                misses.push(json!({
+                    "id": case.id, "question": case.question, "rank": rank,
+                    "top": hits.first().and_then(|hit| hit["path"].as_str()),
+                }));
+            }
+            ranks.push(rank);
+        }
+        latencies.sort_unstable();
+        let mut result = score(&ranks);
+        result["p95_ms"] = json!(latencies[((latencies.len() - 1) as f64 * 0.95).round() as usize]);
+        println!("{mode:>9}: {result}");
+        summary.insert(mode.into(), result);
+        details.insert(mode.into(), Value::Array(misses));
+    }
+    let report = json!({"questions": cases.len(), "modes": summary, "not_first": details});
+    let text = serde_json::to_string_pretty(&report)?;
+    if let Some(path) = report_path {
+        fs::write(path, &text)?;
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--retrieval") {
+        return match &args[1..] {
+            [cases] => retrieval(cases, None).await,
+            [cases, report] => retrieval(cases, Some(report)).await,
+            _ => Err("Usage: ops-eval --retrieval <questions.jsonl> [report.json]".into()),
+        };
+    }
     let (cases_path, report_path) = match args.as_slice() {
         [cases] => (cases, None),
         [cases, report] => (cases, Some(report)),
