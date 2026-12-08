@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::{auth::Actor, database_error, documents, ApiError, App};
+use crate::{auth::Actor, database_error, documents, retrieval, ApiError, App};
 
 #[derive(Serialize, Deserialize, sqlx::FromRow)]
 pub(crate) struct ErrorRecord {
@@ -179,9 +179,17 @@ pub(crate) async fn answer(
     };
     let lexical = async {
         if guide_requested || general {
-            documents::search(db, &actor.workspace, question, code)
-                .await
-                .map(Some)
+            retrieval::retrieve(
+                app,
+                &actor.workspace,
+                question,
+                code,
+                general,
+                retrieval::Mode::Vectors,
+                4,
+            )
+            .await
+            .map(Some)
         } else {
             Ok(None)
         }
@@ -215,32 +223,7 @@ pub(crate) async fn answer(
         }
     }
     let mut context = None;
-    if let Some(mut matches) = lexical {
-        if general {
-            matches.retain(|item| documents::covers(item, &terms));
-        }
-        if let (None, Some(semantic)) = (code, app.semantic.as_ref()) {
-            if let Ok(candidates) = semantic
-                .search(db, &actor.workspace, question, general)
-                .await
-            {
-                let mut lexical = matches.into_iter();
-                let mut semantic = candidates.into_iter();
-                matches = Vec::<documents::Match>::new();
-                for item in (0..4)
-                    .flat_map(|_| [lexical.next(), semantic.next()])
-                    .flatten()
-                {
-                    if !matches
-                        .iter()
-                        .any(|old| old.version == item.version && old.content == item.content)
-                    {
-                        matches.push(item);
-                    }
-                }
-                matches.truncate(4);
-            }
-        }
+    if let Some(matches) = lexical {
         let matching: Vec<_> = matches
             .into_iter()
             .filter(|item| {

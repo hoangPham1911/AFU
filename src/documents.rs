@@ -25,6 +25,9 @@ use uuid::Uuid;
 use crate::{auth::Actor, database_error, ApiError, App};
 
 const FILE_BYTES: usize = 8 * 1024 * 1024;
+/// Files found by a folder scan may be larger than uploads: Word and PDF
+/// manuals with photos are often 10-30 MB, while their text stays small.
+const SCAN_FILE_BYTES: usize = 64 * 1024 * 1024;
 const TEXT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FILES: usize = 1_000;
 const KEEP_INACTIVE_VERSIONS: i64 = 2;
@@ -355,8 +358,8 @@ pub(crate) async fn scan(
             } else {
                 checksum
             };
-        let ready: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT v.id,v.index_mode FROM document_versions v JOIN documents d ON d.id=v.document_id
+        let ready: Option<(Uuid, String, String)> = sqlx::query_as(
+            "SELECT v.id,v.index_mode,v.chunker FROM document_versions v JOIN documents d ON d.id=v.document_id
              WHERE d.workspace=$1 AND d.path=$2 AND v.checksum=$3",
         )
         .bind(&actor.workspace)
@@ -365,15 +368,18 @@ pub(crate) async fn scan(
         .fetch_optional(&app.db)
         .await
         .map_err(database_error)?;
-        let version = if let Some((id, mode)) = ready {
+        let version = if let Some((id, mode, chunker)) = ready {
             // A PDF stored by name only may have text now that extraction
             // works; retry it instead of keeping the name-only index forever.
-            if mode == "filename" && format == "pdf" {
-                if let Ok(Some((text, paged))) =
-                    source_text(&bytes, &format, app.ocr.as_ref()).await
-                {
-                    upgrade_version(&app.db, id, &relative, &text, paged).await?;
-                    scan.changed += 1;
+            // Content split by an older chunker is split again.
+            let retry = (mode == "filename" && format == "pdf")
+                || (mode == "content" && chunker != current_chunker(&format));
+            if retry {
+                if let Ok(Some(parsed)) = source_text(&bytes, &format, app.ocr.as_ref()).await {
+                    if mode == "filename" || parsed.chunker != chunker {
+                        upgrade_version(&app.db, id, &relative, &parsed).await?;
+                        scan.changed += 1;
+                    }
                 }
             }
             id
@@ -469,6 +475,8 @@ pub(crate) async fn scan(
         .bind(scan.id).bind(&actor.workspace).bind(scan.scanned).bind(scan.changed).bind(scan.missing)
         .bind(sqlx::types::Json(&scan.issues)).execute(&mut *tx).await.map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
+    // New chunks become searchable by meaning once embedded in the background.
+    crate::semantic::spawn_sync(app.clone(), actor.workspace.clone());
     Ok(Json(scan))
 }
 
@@ -479,18 +487,19 @@ async fn store_version(
     relative: &str,
     checksum: String,
     bytes: Vec<u8>,
-    parsed: Option<(String, bool)>,
+    parsed: Option<Parsed>,
 ) -> Result<Uuid, ApiError> {
     let index_mode = if parsed.is_some() {
         "content"
     } else {
         "filename"
     };
-    let (text, paged) = parsed.unwrap_or_else(|| {
-        (
+    let parsed = parsed.unwrap_or_else(|| Parsed {
+        chunks: vec![(
+            None,
             format!("Tệp {relative}. Chỉ lập chỉ mục tên tệp. Nội dung chưa được trích xuất."),
-            false,
-        )
+        )],
+        chunker: PLAIN_CHUNKER,
     });
     let mut tx = db.begin().await.map_err(database_error)?;
     let doc: Uuid = sqlx::query_scalar(
@@ -505,35 +514,36 @@ async fn store_version(
     .map_err(database_error)?;
     let version = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO document_versions(id,document_id,checksum,bytes,index_mode) VALUES($1,$2,$3,$4,$5)",
+        "INSERT INTO document_versions(id,document_id,checksum,bytes,index_mode,chunker)
+         VALUES($1,$2,$3,$4,$5,$6)",
     )
     .bind(version)
     .bind(doc)
     .bind(checksum)
     .bind(bytes)
     .bind(index_mode)
+    .bind(parsed.chunker)
     .execute(&mut *tx)
     .await
     .map_err(database_error)?;
-    insert_chunks(&mut tx, version, relative, &text, paged, index_mode).await?;
+    insert_chunks(&mut tx, version, relative, &parsed.chunks, index_mode).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(version)
 }
 
 /// Replaces the chunks of a version that was indexed by file name only, once
-/// its content can be extracted (for example after `pdftotext` was installed).
+/// its content can be extracted (for example after `pdftotext` was installed),
+/// or that was split by an older chunker. Its vectors are rebuilt afterwards.
 async fn upgrade_version(
     db: &sqlx::PgPool,
     version: Uuid,
     relative: &str,
-    text: &str,
-    paged: bool,
+    parsed: &Parsed,
 ) -> Result<(), ApiError> {
     let mut tx = db.begin().await.map_err(database_error)?;
     for statement in [
         "DELETE FROM vector_builds WHERE version_id=$1",
         "DELETE FROM document_chunks WHERE version_id=$1",
-        "UPDATE document_versions SET index_mode='content' WHERE id=$1",
     ] {
         sqlx::query(statement)
             .bind(version)
@@ -541,7 +551,13 @@ async fn upgrade_version(
             .await
             .map_err(database_error)?;
     }
-    insert_chunks(&mut tx, version, relative, text, paged, "content").await?;
+    sqlx::query("UPDATE document_versions SET index_mode='content',chunker=$2 WHERE id=$1")
+        .bind(version)
+        .bind(parsed.chunker)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+    insert_chunks(&mut tx, version, relative, &parsed.chunks, "content").await?;
     tx.commit().await.map_err(database_error)
 }
 
@@ -549,12 +565,10 @@ async fn insert_chunks(
     tx: &mut sqlx::PgConnection,
     version: Uuid,
     relative: &str,
-    text: &str,
-    paged: bool,
+    parts: &[(Option<i32>, String)],
     index_mode: &str,
 ) -> Result<(), ApiError> {
     let names = path_terms(relative);
-    let parts = chunks(text, paged);
     for (batch_index, batch) in parts.chunks(256).enumerate() {
         let rows: Vec<_> = batch
             .iter()
@@ -594,6 +608,7 @@ pub(crate) async fn search<'a>(
     workspace: &str,
     question: &str,
     code: Option<&str>,
+    limit: i64,
 ) -> Result<Vec<Match>, ApiError> {
     let terms = query_terms(question).join(" OR ");
     sqlx::query_as(
@@ -603,8 +618,8 @@ pub(crate) async fn search<'a>(
          WHERE d.workspace=$1 AND NOT d.withdrawn
          AND (($3::text IS NOT NULL AND c.codes @> ARRAY[$3]) OR
               ($3::text IS NULL AND c.terms @@ websearch_to_tsquery('simple',$2)))
-         ORDER BY ts_rank(c.terms,websearch_to_tsquery('simple',$2)) DESC, d.path,c.ordinal LIMIT 4",
-    ).bind(workspace).bind(terms).bind(code)
+         ORDER BY ts_rank(c.terms,websearch_to_tsquery('simple',$2)) DESC, d.path,c.ordinal LIMIT $4",
+    ).bind(workspace).bind(terms).bind(code).bind(limit)
      .fetch_all(executor).await.map_err(database_error)
 }
 
@@ -734,7 +749,7 @@ async fn read_source(root: &FsPath, file: &FsPath) -> Result<(Vec<u8>, String), 
     if actual != file
         || !actual.starts_with(root)
         || is_link(&before)
-        || before.len() > FILE_BYTES as u64
+        || before.len() > SCAN_FILE_BYTES as u64
     {
         return Err("Tệp vượt giới hạn hoặc đường dẫn không hợp lệ");
     }
@@ -742,12 +757,12 @@ async fn read_source(root: &FsPath, file: &FsPath) -> Result<(Vec<u8>, String), 
     fs::File::open(file)
         .await
         .map_err(io)?
-        .take(FILE_BYTES as u64 + 1)
+        .take(SCAN_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .await
         .map_err(io)?;
     let after = fs::symlink_metadata(file).await.map_err(io)?;
-    if bytes.len() > FILE_BYTES
+    if bytes.len() > SCAN_FILE_BYTES
         || after.len() != before.len()
         || after.modified().ok() != before.modified().ok()
         || is_link(&after)
@@ -759,7 +774,71 @@ async fn read_source(root: &FsPath, file: &FsPath) -> Result<(Vec<u8>, String), 
     Ok((bytes, digest))
 }
 
+/// Chunks of a file and the chunker that made them.
+pub(crate) struct Parsed {
+    chunks: Vec<(Option<i32>, String)>,
+    chunker: &'static str,
+}
+
+/// Plain chunker: lines kept whole up to about 2 000 characters (v1 cut every
+/// 1 200 bytes regardless of lines).
+const PLAIN_CHUNKER: &str = "plain-2";
+
+/// The chunker a file of this format gets now.
+fn current_chunker(format: &str) -> &'static str {
+    if crate::structured::handles(format) {
+        crate::structured::CHUNKER
+    } else {
+        PLAIN_CHUNKER
+    }
+}
+
 async fn source_text(
+    bytes: &[u8],
+    format: &str,
+    ocr: Option<&crate::ocr::Ocr>,
+) -> Result<Option<Parsed>, &'static str> {
+    let plain = |text: String, paged: bool| Parsed {
+        chunks: chunks(&text, paged),
+        chunker: PLAIN_CHUNKER,
+    };
+    if let Some(chunks) = structured_chunks(bytes, format).await {
+        return Ok(Some(Parsed {
+            chunks,
+            chunker: crate::structured::CHUNKER,
+        }));
+    }
+    Ok(plain_text(bytes, format, ocr)
+        .await?
+        .map(|(text, paged)| plain(text, paged)))
+}
+
+/// Structured chunks for Word and PowerPoint; any failure falls back to the
+/// plain extractor so the file stays searchable.
+async fn structured_chunks(bytes: &[u8], format: &str) -> Option<Vec<(Option<i32>, String)>> {
+    if !crate::structured::handles(format) {
+        return None;
+    }
+    let (bytes, name, kind) = (
+        bytes.to_vec(),
+        format!("document.{format}"),
+        format.to_owned(),
+    );
+    let task = tokio::task::spawn_blocking(move || crate::structured::chunk(bytes, &name, &kind));
+    match tokio::time::timeout(Duration::from_secs(120), task).await {
+        Ok(Ok(Ok(chunks))) => Some(chunks),
+        Ok(Ok(Err(error))) => {
+            eprintln!("Structured chunking failed, using plain chunks: {error}");
+            None
+        }
+        _ => {
+            eprintln!("Structured chunking timed out or panicked, using plain chunks");
+            None
+        }
+    }
+}
+
+async fn plain_text(
     bytes: &[u8],
     format: &str,
     ocr: Option<&crate::ocr::Ocr>,
@@ -869,29 +948,79 @@ async fn pdf_text(bytes: &[u8]) -> Result<String, &'static str> {
     String::from_utf8(text).map_err(|_| "Đầu ra PDF không hợp lệ")
 }
 
+/// Splits text into chunks of whole lines (paragraphs for Office files, text
+/// lines for PDFs) up to `CHUNK_CHARS` characters. A line longer than that is
+/// split at sentence ends, then at words. PDF pages (form feeds) never share a
+/// chunk, so each chunk keeps its page number.
 fn chunks(text: &str, pdf: bool) -> Vec<(Option<i32>, String)> {
+    const CHUNK_CHARS: usize = 2_000;
     let mut chunks = Vec::new();
     for (index, page) in text.split('\u{c}').enumerate() {
         let location = pdf.then_some(index as i32 + 1);
         let mut block = String::new();
-        for word in page.split_whitespace() {
-            if block.len() + word.len() > 1_200 && !block.is_empty() {
-                chunks.push((location, std::mem::take(&mut block)));
+        let mut size = 0;
+        for line in page.lines() {
+            // Collapse spaces and cut absurdly long "words" (base64, dumps).
+            let words: Vec<&str> = line
+                .split_whitespace()
+                .map(|word| {
+                    let end = word.char_indices().nth(300).map_or(word.len(), |(i, _)| i);
+                    &word[..end]
+                })
+                .collect();
+            if words.is_empty() {
+                continue;
             }
-            if !block.is_empty() {
-                block.push(' ');
+            for piece in pieces(&words.join(" "), CHUNK_CHARS) {
+                let length = piece.chars().count();
+                if size + length + 1 > CHUNK_CHARS && !block.is_empty() {
+                    chunks.push((location, std::mem::take(&mut block)));
+                    size = 0;
+                }
+                if !block.is_empty() {
+                    block.push('\n');
+                    size += 1;
+                }
+                block.push_str(&piece);
+                size += length;
             }
-            let end = word
-                .char_indices()
-                .nth(300)
-                .map_or(word.len(), |(index, _)| index);
-            block.push_str(&word[..end]);
         }
         if !block.is_empty() {
             chunks.push((location, block));
         }
     }
     chunks
+}
+
+/// A line split into pieces of at most `limit` characters, at sentence ends
+/// when possible, otherwise between words.
+fn pieces(line: &str, limit: usize) -> Vec<String> {
+    if line.chars().count() <= limit {
+        return vec![line.to_owned()];
+    }
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut size = 0;
+    for word in line.split(' ') {
+        let length = word.chars().count();
+        let sentence_end = current.ends_with(['.', '!', '?', ';', ':']);
+        if (size + length + 1 > limit || (sentence_end && size > limit * 3 / 4))
+            && !current.is_empty()
+        {
+            out.push(std::mem::take(&mut current));
+            size = 0;
+        }
+        if !current.is_empty() {
+            current.push(' ');
+            size += 1;
+        }
+        current.push_str(word);
+        size += length;
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -951,6 +1080,21 @@ mod tests {
         assert!(!covers(&item("kho-hang.xlsx", "Báo giá thu mua"), &terms));
         assert!(query_terms("tra cứu giúp tôi").is_empty());
         assert_eq!(path_terms("Kho/Báo-Cáo.xlsx"), "kho bao cao xlsx");
+    }
+
+    #[test]
+    fn plain_chunks_keep_lines_whole() {
+        let first = "aaaaaaaaa ".repeat(150).trim_end().to_owned();
+        let second = "bbbbbbbbb ".repeat(80).trim_end().to_owned();
+        let parts = chunks(&format!("{first}\n{second}\nNgắn"), false);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].1, first);
+        assert_eq!(parts[1].1, format!("{second}\nNgắn"));
+        let long = "Câu một dài. ".repeat(300);
+        for (_, part) in chunks(&long, false) {
+            assert!(part.chars().count() <= 2_000);
+            assert!(part.ends_with('.'), "{part}");
+        }
     }
 
     #[test]

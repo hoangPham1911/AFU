@@ -17,3 +17,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs", "
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
+# Structure-aware DOCX/PPTX reading and chunking. No default features: no
+# ONNX Runtime, speech, VLM or network access.
+docling = { version = "=2.100.1", default-features = false, features = ["chunking"] }
+docling-core = { version = "=2.100.1", default-features = false, features = ["chunking"] }

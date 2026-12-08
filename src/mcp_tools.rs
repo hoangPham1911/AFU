@@ -2,7 +2,7 @@ use axum::{extract::State, http::StatusCode, Extension, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::{auth::Actor, database_error, documents, operations, ApiError, App};
+use crate::{auth::Actor, database_error, documents, operations, retrieval, ApiError, App};
 
 // Unknown fields are rejected, so callers cannot pass a workspace or other
 // scope: it always comes from the authenticated account.
@@ -17,6 +17,10 @@ pub(crate) struct Lookup {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Search {
     query: String,
+    /// `lexical`, `semantic`, `vectors` (default) or `hybrid`. Used by `ops-eval`.
+    mode: Option<String>,
+    /// Number of excerpts, 1 to 10 (default 4).
+    limit: Option<usize>,
 }
 
 pub(crate) async fn lookup(
@@ -59,12 +63,25 @@ pub(crate) async fn search(
     if query.is_empty() || query.len() > 1024 || query.contains('\0') {
         return Err((StatusCode::BAD_REQUEST, "Invalid search query"));
     }
+    let mode = match input.mode.as_deref() {
+        None => retrieval::Mode::Vectors,
+        Some(raw) => {
+            retrieval::Mode::parse(raw).ok_or((StatusCode::BAD_REQUEST, "Invalid mode"))?
+        }
+    };
+    let limit = input.limit.unwrap_or(4);
+    if !(1..=10).contains(&limit) {
+        return Err((StatusCode::BAD_REQUEST, "Invalid limit"));
+    }
     let codes = documents::error_codes(query);
-    let results = documents::search(
-        &app.db,
+    let results = retrieval::retrieve(
+        &app,
         &actor.workspace,
         query,
         codes.first().map(String::as_str),
+        false,
+        mode,
+        limit,
     )
     .await?;
     Ok(Json(json!(results)))

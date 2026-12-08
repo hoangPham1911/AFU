@@ -20,12 +20,15 @@ mod busy;
 mod datasets;
 mod documents;
 mod fcc;
+mod keywords;
 mod mcp_tools;
 mod ocr;
 mod office;
 mod operations;
+mod retrieval;
 mod semantic;
 mod status;
+mod structured;
 mod trace;
 mod verify;
 use auth::{Actor, Auth};
@@ -51,6 +54,8 @@ struct App {
     cloud_context: bool,
     conversations: busy::Claims<Uuid>,
     scans: busy::Claims<String>,
+    /// Workspaces whose chunks are being embedded.
+    embeddings: busy::Claims<String>,
 }
 
 /// The stored result of one question.
@@ -163,6 +168,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cloud_context = matches!(env::var("APP_CLOUD_DOCUMENT_CONTEXT").as_deref(), Ok("1"));
     let data_root = PathBuf::from(env::var_os("DATA_ROOT").unwrap_or_else(|| "data".into()));
     let semantic = semantic::Semantic::from_env()?;
+    if let Some(semantic) = semantic.clone() {
+        // Both embedding services write into one collection, so check once
+        // at startup that they produce the same vectors.
+        tokio::spawn(async move {
+            match semantic.compare_endpoints().await {
+                Some(Ok(similarity)) if similarity >= 0.98 => {
+                    println!("Embedding fallback matches the primary (cosine {similarity:.4})")
+                }
+                Some(Ok(similarity)) => eprintln!(
+                    "WARNING: embedding fallback differs from the primary (cosine {similarity:.4});                      they are probably not the same model, remove the fallback"
+                ),
+                Some(Err((_, message))) => eprintln!("Embedding comparison skipped: {message}"),
+                None => {}
+            }
+        });
+    }
     let audio = audio::Audio::from_env()?;
     let ocr = ocr::Ocr::from_env()?;
     let business = business::BusinessApi::from_env()?;
@@ -254,6 +275,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             cloud_context,
             conversations: busy::Claims::default(),
             scans: busy::Claims::default(),
+            embeddings: busy::Claims::default(),
         });
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     println!("Listening on http://{}", listener.local_addr()?);
