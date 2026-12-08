@@ -788,6 +788,8 @@ const PLAIN_CHUNKER: &str = "plain-2";
 fn current_chunker(format: &str) -> &'static str {
     if crate::structured::handles(format) {
         crate::structured::CHUNKER
+    } else if format == "pdf" {
+        crate::pdf_sections::CHUNKER
     } else {
         PLAIN_CHUNKER
     }
@@ -808,9 +810,22 @@ async fn source_text(
             chunker: crate::structured::CHUNKER,
         }));
     }
-    Ok(plain_text(bytes, format, ocr)
-        .await?
-        .map(|(text, paged)| plain(text, paged)))
+    Ok(plain_text(bytes, format, ocr).await?.map(|(text, paged)| {
+        if format != "pdf" {
+            return plain(text, paged);
+        }
+        // PDFs are split by section; without headings, by page after
+        // the same clean-up (running headers, contents, Korean lines).
+        let parts = match crate::pdf_sections::chunk(&text) {
+            Ok(parts) if !parts.is_empty() => parts,
+            Err(pages) if pages.chars().any(char::is_alphabetic) => chunks(&pages, true),
+            _ => chunks(&text, true),
+        };
+        Parsed {
+            chunks: parts,
+            chunker: crate::pdf_sections::CHUNKER,
+        }
+    }))
 }
 
 /// Structured chunks for Word and PowerPoint; any failure falls back to the
@@ -945,7 +960,10 @@ async fn pdf_text(bytes: &[u8]) -> Result<String, &'static str> {
     if text.len() > TEXT_BYTES || !child.wait().await.map_err(io)?.success() {
         return Err("PDF lỗi hoặc vượt giới hạn trích xuất");
     }
-    String::from_utf8(text).map_err(|_| "Đầu ra PDF không hợp lệ")
+    // Xpdf writes characters outside the BMP (emoji) as UTF-16 surrogates
+    // encoded one by one, which is not valid UTF-8; drop them instead of
+    // rejecting the whole PDF.
+    Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
 /// Splits text into chunks of whole lines (paragraphs for Office files, text
@@ -994,7 +1012,7 @@ fn chunks(text: &str, pdf: bool) -> Vec<(Option<i32>, String)> {
 
 /// A line split into pieces of at most `limit` characters, at sentence ends
 /// when possible, otherwise between words.
-fn pieces(line: &str, limit: usize) -> Vec<String> {
+pub(crate) fn pieces(line: &str, limit: usize) -> Vec<String> {
     if line.chars().count() <= limit {
         return vec![line.to_owned()];
     }

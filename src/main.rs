@@ -25,6 +25,7 @@ mod mcp_tools;
 mod ocr;
 mod office;
 mod operations;
+mod pdf_sections;
 mod retrieval;
 mod semantic;
 mod status;
